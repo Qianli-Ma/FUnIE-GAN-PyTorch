@@ -30,11 +30,15 @@ class Predictor(object):
             self.model.cuda()
 
     def predict(self):
+
         self.model.eval()
 
         batch_time = AverageMeter("Time", "3.3f")
         progress = ProgressMeter(len(self.test_loader), [
                                  batch_time], prefix="Test: ")
+        torch.cuda.reset_peak_memory_stats()
+
+        total_images = 0
 
         with torch.no_grad():
             end = time.time()
@@ -56,9 +60,24 @@ class Predictor(object):
 
                 batch_time.update(time.time() - end)
                 end = time.time()
+                total_images += bs
 
                 if batch_idx % self.print_freq == 0:
                     progress.display(batch_idx)
+
+        total_time_s = batch_time.sum
+        ms_per_image = (total_time_s / total_images) * 1000
+        peak_infer_vram = torch.cuda.max_memory_allocated() / 1024**3
+
+        print(f"\n--- Inference Stats ---")
+        print(f"AMP enabled       : {torch.is_autocast_enabled()}")
+        print(f"Parameter count   : {sum(p.numel() for p in self.model.parameters()) / 1e6:.2f} M")
+        print(f"Total images      : {total_images}")
+        print(f"Total time        : {total_time_s:.3f} s")
+        print(f"Time per image    : {ms_per_image:.2f} ms")
+        print(f"Peak VRAM         : {peak_infer_vram:.3f} GB")
+        print(f"Batch size        : {self.test_loader.batch_size}")
+
         return
 
     def load(self, model):
@@ -71,46 +90,65 @@ class Predictor(object):
 
 if __name__ == "__main__":
 
+
     # Set seed
-    np.random.seed(77)
-    torch.manual_seed(77)
+    seed = 42
+    np.random.seed(seed)
+    torch.manual_seed(seed)
     is_cuda = torch.cuda.is_available()
     if is_cuda:
-        torch.cuda.manual_seed(77)
+        torch.cuda.manual_seed(seed)
 
     model_names = ["v1", "v2", "unpair"]
     model_archs = [FUnIEGeneratorV1, FUnIEGeneratorV2, FUnIEUpGenerator]
     model_mapper = {m: net for m, net in zip(model_names, model_archs)}
 
-    parser = argparse.ArgumentParser(description="PyTorch FUnIE-GAN Inference")
-    parser.add_argument("-d", "--data", default="", type=str, metavar="PATH",
-                        help="path to data (default: none)")
-    parser.add_argument("-a", "--arch", metavar="ARCH", default="v1",
-                        choices=model_names,
-                        help="model architecture: " +
-                        " | ".join(model_names) +
-                        " (default: v1)")
-    parser.add_argument("-j", "--workers", default=4, type=int, metavar="N",
-                        help="number of data loading workers (default: 4)")
-    parser.add_argument("-b", "--batch-size", default=256, type=int,
-                        metavar="N",
-                        help="mini-batch size (default: 256), this is the total "
-                        "batch size of all GPUs on the current node when "
-                        "using Data Parallel or Distributed Data Parallel")
-    parser.add_argument("-m", "--model", default="", type=str, metavar="PATH",
-                        help="path to generator checkpoint (default: none)")
-    parser.add_argument("--save-path", default="", type=str, metavar="PATH",
-                        help="path to save results (default: none)")
+    # parser = argparse.ArgumentParser(description="PyTorch FUnIE-GAN Inference")
+    # parser.add_argument("-d", "--data", default="", type=str, metavar="PATH",
+    #                     help="path to data (default: none)")
+    # parser.add_argument("-a", "--arch", metavar="ARCH", default="v1",
+    #                     choices=model_names,
+    #                     help="model architecture: " +
+    #                     " | ".join(model_names) +
+    #                     " (default: v1)")
+    # parser.add_argument("-j", "--workers", default=4, type=int, metavar="N",
+    #                     help="number of data loading workers (default: 4)")
+    # parser.add_argument("-b", "--batch-size", default=256, type=int,
+    #                     metavar="N",
+    #                     help="mini-batch size (default: 256), this is the total "
+    #                     "batch size of all GPUs on the current node when "
+    #                     "using Data Parallel or Distributed Data Parallel")
+    # parser.add_argument("-m", "--model", default="", type=str, metavar="PATH",
+    #                     help="path to generator checkpoint (default: none)")
+    # parser.add_argument("--save-path", default="", type=str, metavar="PATH",
+    #                     help="path to save results (default: none)")
 
-    args = parser.parse_args()
+    # # args = parser.parse_args()
 
-    # Build data loader
-    test_set = TestDataset(args.data, (256, 256))
+    # # Build data loader
+    # test_set = TestDataset(args.data, (256, 256))
+    # test_loader = torch.utils.data.DataLoader(
+    #     test_set, batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
+
+    # # Create predictor
+    # net = model_mapper[args.arch]()
+    # predictor = Predictor(net, test_loader, args.model,
+    #                       args.save_path, is_cuda)
+    # predictor.predict()
+
+    test_path = "../../../datasets/UIEB"
+    batch_size = 16
+    num_workers = 8
+    arch = "v1"
+    save_path = "save/eval/v1"
+    model = "save/v1/best_gen.pth.tar"
+    
+    test_set = TestDataset(test_path, (256, 256))
     test_loader = torch.utils.data.DataLoader(
-        test_set, batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
-
+        test_set, batch_size=batch_size, shuffle=False, num_workers=num_workers)
+    
     # Create predictor
-    net = model_mapper[args.arch]()
-    predictor = Predictor(net, test_loader, args.model,
-                          args.save_path, is_cuda)
+    net = model_mapper[arch]()
+    predictor = Predictor(net, test_loader, model,
+                          save_path, is_cuda)
     predictor.predict()

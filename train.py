@@ -17,6 +17,7 @@ from utils import AverageMeter, ProgressMeter
 class Trainer(object):
     def __init__(self, arch, train_loader, valid_loader, lr, epochs, gen_resume, dis_resume, save_path, is_cuda):
 
+        self.start_time = time.perf_counter()
         self.train_loader = train_loader
         self.valid_loader = valid_loader
         self.start_epoch = 0
@@ -28,6 +29,7 @@ class Trainer(object):
         self.is_cuda = is_cuda
         self.print_freq = 20
         self.best_gen_loss = 1e6
+        self.best_pixel_loss = 1e6
 
         self.gen = {"v1": FUnIEGeneratorV1, "v2": FUnIEGeneratorV2}[arch]()
         self.dis = FUnIEDiscriminator()
@@ -45,21 +47,33 @@ class Trainer(object):
             filter(lambda p: p.requires_grad, self.dis.parameters()), lr)
         self.gen_optimizer = optim.Adam(
             filter(lambda p: p.requires_grad, self.gen.parameters()), lr)
+        
+        # AMP
+        self.scaler = torch.cuda.amp.GradScaler()  
 
     def train(self):
         for e in range(self.start_epoch, self.epochs):
+            print(f"Training {e + 1}/{self.epochs}")
             self.epoch = e
             _, _ = self.train_epoch()
-            valid_gen_loss, _ = self.validate()
+            valid_gen_loss, _,  valid_pixel_loss= self.validate()
+            
+            if (self.epoch + 1) % 100 == 0:
+                total_seconds = time.perf_counter() - self.start_time
+                minutes = total_seconds // 60
+                seconds = total_seconds % 60
+                print(f"!!!!!!!!!!!!!! Training {self.epoch} took {int(minutes)}m {seconds:.1f}s")
 
             # Save models
-            self.save(valid_gen_loss)
+            self.save(valid_gen_loss, valid_pixel_loss)
 
         self.writer.close()
 
     def train_epoch(self):
         self.gen.train()
         self.dis.train()
+
+        torch.cuda.reset_peak_memory_stats()
 
         batch_time = AverageMeter("Time", "3.3f")
         gen_losses = AverageMeter("Generator Loss")
@@ -81,15 +95,17 @@ class Trainer(object):
             # -----
             # Train the discriminator
             # -----
-            fake_images = self.gen(dstd_images)
+            with torch.autocast(device_type='cuda'):
 
-            real_outputs = self.dis(ehcd_images, dstd_images)
-            real_d_loss = self.dis_criterion(real_outputs, valid)
+                fake_images = self.gen(dstd_images)
 
-            fake_outputs = self.dis(fake_images, dstd_images)
-            fake_d_loss = self.dis_criterion(fake_outputs, fake)
+                real_outputs = self.dis(ehcd_images, dstd_images)
+                real_d_loss = self.dis_criterion(real_outputs, valid)
 
-            d_loss = (real_d_loss + fake_d_loss) / 2
+                fake_outputs = self.dis(fake_images, dstd_images)
+                fake_d_loss = self.dis_criterion(fake_outputs, fake)
+
+                d_loss = (real_d_loss + fake_d_loss) / 2
 
             self.dis_optimizer.zero_grad()
             d_loss.backward()
@@ -98,16 +114,23 @@ class Trainer(object):
             # -----
             # Train the generator
             # -----
-            fake_images = self.gen(dstd_images)
-            g_loss = self.dis_criterion(fake_images, ehcd_images)
+            with torch.autocast(device_type='cuda'):
+                fake_images = self.gen(dstd_images)
+                g_loss = self.dis_criterion(fake_images, ehcd_images)
 
-            # Total loss
-            total_gen_loss = 0.2 * g_loss + 0.8 * \
-                self.gen_criterion(ehcd_images, fake_images)
+                # Total loss
+                total_gen_loss = 0.2 * g_loss + 0.8 * \
+                    self.gen_criterion(ehcd_images, fake_images)
 
             self.gen_optimizer.zero_grad()
             total_gen_loss.backward()
             self.gen_optimizer.step()
+            
+            # Record GPU
+            if batch_idx == 0 and self.epoch == 0:
+                peak_train_vram = torch.cuda.max_memory_allocated() / 1024**3
+                print(f"!!!!!!!!!!!!Peak training VRAM: {peak_train_vram:.2f} GB")
+
 
             # Update
             dis_losses.update(d_loss.item(), bs)
@@ -134,6 +157,7 @@ class Trainer(object):
         batch_time = AverageMeter("Time", "3.3f")
         gen_losses = AverageMeter("Generator Loss")
         dis_losses = AverageMeter("Discriminator Loss")
+        pixel_losses = AverageMeter("Pixel Loss")
         progress = ProgressMeter(len(self.valid_loader), [
                                  batch_time, gen_losses, dis_losses], prefix="Valid: ")
 
@@ -174,6 +198,8 @@ class Trainer(object):
                 # Update
                 dis_losses.update(d_loss.item(), bs)
                 gen_losses.update(total_gen_loss.item(), bs)
+                pixel_losses.update(g_loss.item(), bs)
+
 
                 batch_time.update(time.time() - end)
                 end = time.time()
@@ -202,15 +228,18 @@ class Trainer(object):
         self.writer.add_scalar("Discriminator Loss/Validation",
                                dis_losses.avg, self.epoch)
 
-        return gen_losses.avg, dis_losses.avg
+        return gen_losses.avg, dis_losses.avg, pixel_losses.avg  
 
-    def save(self, loss):
+    def save(self, total_loss, pixel_loss):
         # Check if the current model is the best
-        is_best = loss < self.best_gen_loss
-        self.best_gen_loss = min(self.best_gen_loss, loss)
+        # is_best = total_loss < self.best_gen_loss
+        # self.best_gen_loss = min(self.best_gen_loss, total_loss)
+        is_best = pixel_loss < self.best_pixel_loss
+        self.best_pixel_loss = min(self.best_pixel_loss, pixel_loss)
+
 
         # Prepare model info to be saved
-        model_content = {"best_loss": loss, "epoch": self.epoch}
+        model_content = {"best_loss": total_loss, "epoch": self.epoch}
         gen_path = f"{self.save_path}/{self.epoch}_gen.pth.tar"
         dis_path = f"{self.save_path}/{self.epoch}_dis.pth.tar"
 
@@ -225,6 +254,9 @@ class Trainer(object):
         if is_best:
             copyfile(gen_path, f"{self.save_path}/best_gen.pth.tar")
             copyfile(dis_path, f"{self.save_path}/best_dis.pth.tar")
+            print(f">>> Best pixel loss is {pixel_loss}")
+
+
 
     def load(self, gen_resume, dis_resume):
         device = "cuda:0" if self.is_cuda else "cpu"
@@ -243,14 +275,15 @@ class Trainer(object):
         self.start_epoch += 1
 
 
-if __name__ == "__main__":
 
+def main():
     # Set seed
-    np.random.seed(77)
-    torch.manual_seed(77)
+    seed = 42
+    np.random.seed(seed)
+    torch.manual_seed(seed)
     is_cuda = torch.cuda.is_available()
     if is_cuda:
-        torch.cuda.manual_seed(77)
+        torch.cuda.manual_seed(seed)
 
     model_names = ["v1", "v2"]
 
@@ -290,7 +323,48 @@ if __name__ == "__main__":
     valid_loader = torch.utils.data.DataLoader(
         valid_set, batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
 
+    start_time = time.perf_counter()
     # Create trainer
     trainer = Trainer(args.arch, train_loader, valid_loader, args.lr, args.epochs,
                       args.gen_resume, args.dis_resume, args.save_path, is_cuda)
     trainer.train()
+    end_time = time.perf_counter()
+    total_seconds = end_time - start_time
+    minutes = total_seconds // 60
+    seconds = total_seconds % 60
+    print(f"Training took {int(minutes)}m {seconds:.1f}s")
+
+if __name__ == "__main__":
+    
+    import sys
+
+    sys.argv = [
+        "train.py",
+        "--save-path",
+        "save/v1",
+        "-d",
+        "../../../datasets/UIEB",
+        "-a",
+        "v1",
+        "--epochs",
+        "300",
+    ] +         "--lr 1e-4 -b 16 -j 8".split()
+    print("\n\n\n\n\n\n\n!!!!!!!!!!!!!!!!!!!!!!!!!! Training v1 ")
+    main()
+    
+    time.sleep(10)
+    
+    sys.argv = [
+        "train.py",
+        "--save-path",
+        "save/v2",
+        "-d",
+        "../../../datasets/UIEB",
+        "-a",
+        "v2",
+        "--epochs",
+        "300",
+    ] +         "--lr 1e-4 -b 16 -j 8".split()
+    print("\n\n\n\n\n\n\n!!!!!!!!!!!!!!!!!!!!!!!!!! Training v2 ")
+
+    main()

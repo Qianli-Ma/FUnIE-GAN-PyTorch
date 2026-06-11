@@ -39,12 +39,22 @@ class PairDataset(torch.utils.data.Dataset):
         self.im_size = im_size
         self.split = split
 
-        # Load JSON of splits
-        names = json.load(open(f"{self.data_root}/splits.json", "r"))[self.split]
+        # # Load JSON of splits
+        split_file = self.data_root
+        if split == "train":
+            split_file = self.data_root + "/train.txt"
+        elif split == "valid":
+            split_file = self.data_root + "/val.txt"
+        else:
+            split_file = self.data_root + "/test.txt"
+        # names = json.load(open(f"{self.data_root}/splits.json", "r"))[self.split]
+        # load filenames
+        with open(split_file, "r", encoding="utf-8") as f:
+            names =  [line.strip() for line in f if line.strip()]
 
         # Build image paths
-        self.dt_ims = [f"{self.data_root}/trainA/{n}" for n in names]
-        self.eh_ims = [f"{self.data_root}/trainB/{n}" for n in names]
+        self.dt_ims = [f"{self.data_root}/raw-890/{n}" for n in names]
+        self.eh_ims = [f"{self.data_root}/reference-890/{n}" for n in names]
         print(f"Total {len(self.dt_ims)} data")
 
     def __getitem__(self, index):
@@ -124,7 +134,11 @@ class TestDataset(torch.utils.data.Dataset):
 
         self.data_root = data_root
         self.im_size = im_size
-        self.ims = glob.glob(f"{self.data_root}/*")
+        # self.ims = glob.glob(f"{self.data_root}/*")
+        split_file = data_root + "/test.txt"        
+        with open(split_file, "r", encoding="utf-8") as f:
+            names =  [data_root + "/raw-890/" + line.strip() for line in f if line.strip()]
+        self.ims = names
 
     def __getitem__(self, index):
         # Read and resize image

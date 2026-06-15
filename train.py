@@ -12,6 +12,8 @@ from models import FUnIEDiscriminator, FUnIEGeneratorV1, FUnIEGeneratorV2, Total
 from torch.utils.tensorboard import SummaryWriter
 from torchvision.utils import make_grid, save_image
 from utils import AverageMeter, ProgressMeter
+from euvp_dataset import EUVPPairDataset
+
 
 
 class Trainer(object):
@@ -20,7 +22,7 @@ class Trainer(object):
         self.start_time = time.perf_counter()
         self.train_loader = train_loader
         self.valid_loader = valid_loader
-        self.start_epoch = 0
+        self.start_epoch = 1
         self.epochs = epochs
         self.save_path = save_path
         os.makedirs(f"{self.save_path}/viz", exist_ok=True)
@@ -52,7 +54,7 @@ class Trainer(object):
         self.scaler = torch.cuda.amp.GradScaler()  
 
     def train(self):
-        for e in range(self.start_epoch, self.epochs):
+        for e in range(self.start_epoch, self.epochs + 1):
             print(f"Training {e + 1}/{self.epochs}")
             self.epoch = e
             _, _ = self.train_epoch()
@@ -316,8 +318,11 @@ def main():
     args = parser.parse_args()
 
     # Build data loaders
-    train_set = PairDataset(args.data, (256, 256), "train")
-    valid_set = PairDataset(args.data, (256, 256), "valid")
+    # train_set = PairDataset(args.data, (256, 256), "train")
+    # valid_set = PairDataset(args.data, (256, 256), "valid")
+    train_set = EUVPPairDataset(args.data, (256, 256), "train")
+    valid_set = EUVPPairDataset(args.data, (256, 256), "valid")
+
     train_loader = torch.utils.data.DataLoader(
         train_set, batch_size=args.batch_size, shuffle=True, num_workers=args.workers)
     valid_loader = torch.utils.data.DataLoader(
@@ -338,33 +343,45 @@ if __name__ == "__main__":
     
     import sys
 
+    # sys.argv = [
+    #     "train.py",
+    #     "--save-path",
+    #     "save/v1",
+    #     "-d",
+    #     "../../../datasets/UIEB",
+    #     "-a",
+    #     "v1",
+    #     "--epochs",
+    #     "300",
+    # ] +         "--lr 1e-4 -b 16 -j 8".split()
+    # print("\n\n\n\n\n\n\n!!!!!!!!!!!!!!!!!!!!!!!!!! Training v1 ")
+    # main()
+    
+    # time.sleep(10)
+    
+    # sys.argv = [
+    #     "train.py",
+    #     "--save-path",
+    #     "save/v2",
+    #     "-d",
+    #     "../../../datasets/UIEB",
+    #     "-a",
+    #     "v2",
+    #     "--epochs",
+    #     "300",
+    # ] +         "--lr 1e-4 -b 16 -j 8".split()
+    # print("\n\n\n\n\n\n\n!!!!!!!!!!!!!!!!!!!!!!!!!! Training v2 ")
+    
     sys.argv = [
         "train.py",
         "--save-path",
-        "save/v1",
+        "save/euvp",
         "-d",
-        "../../../datasets/UIEB",
+        "../../../datasets/EUVP/Paired/underwater_dark",
         "-a",
         "v1",
         "--epochs",
-        "300",
-    ] +         "--lr 1e-4 -b 16 -j 8".split()
-    print("\n\n\n\n\n\n\n!!!!!!!!!!!!!!!!!!!!!!!!!! Training v1 ")
-    main()
-    
-    time.sleep(10)
-    
-    sys.argv = [
-        "train.py",
-        "--save-path",
-        "save/v2",
-        "-d",
-        "../../../datasets/UIEB",
-        "-a",
-        "v2",
-        "--epochs",
-        "300",
-    ] +         "--lr 1e-4 -b 16 -j 8".split()
-    print("\n\n\n\n\n\n\n!!!!!!!!!!!!!!!!!!!!!!!!!! Training v2 ")
+        "100",
+    ] +         "--lr 1e-4 -b 64 -j 8".split()
 
     main()
